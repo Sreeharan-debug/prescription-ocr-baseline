@@ -38,7 +38,19 @@ EasyOCR and PaddleOCR download model files on first use. Install Tesseract with 
 
 ## Measured results
 
-On three sample images with models loaded, the CPU five-pass mean was 41.30 seconds, Fast CPU 10.62 seconds and Fast GPU 0.28 seconds. These exploratory timings used different framework builds and exclude startup. Processing fewer passes can lose text. They predate the latest integration and do not measure the full comparison UI.
+### Runtime improvement
+
+Fast GPU reduced mean processing time by **99.32%** compared with the original five-pass CPU scan on three sample images.
+
+| Comparison | Mean before | Mean after | Runtime reduction | Speedup |
+|---|---:|---:|---:|---:|
+| Original CPU → Fast CPU | 41.30 s | 10.62 s | 74.29% | 3.89× |
+| Original CPU → Fast GPU | 41.30 s | 0.28 s | 99.32% | 147.50× |
+| Fast CPU → Fast GPU | 10.62 s | 0.28 s | 97.36% | 37.93× |
+
+Runtime reduction = (1 − after / before) × 100%. Speedup = before / after. Calculations use the displayed rounded means.
+
+These exploratory measurements used an RTX 3070 Ti Laptop GPU and different CPU and GPU framework builds. Models were already loaded. The original-to-GPU comparison combines fewer OCR passes with GPU acceleration. Fewer passes can lose text. The measurements predate the custom comparison interface and exclude startup and custom model inference.
 
 ### Handwritten word recognition
 
