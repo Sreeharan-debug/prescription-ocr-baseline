@@ -1,220 +1,63 @@
-# Medical Prescription OCR — Multi-Engine Ensemble (Phase 1 Baseline)
+# Handwritten prescription OCR
 
-This repository contains an automated optical character recognition (OCR) system designed to digitize medical prescriptions using an **ensemble architecture** combining **EasyOCR**, **PaddleOCR**, and **Tesseract OCR**.
+The Streamlit app compares a five-pass OCR baseline, faster three-pass scans and two custom CNN–BiLSTM–CTC recognizers. It displays source crops and spelling evidence for human review. It does not verify medication identity, strength or instructions.
 
-This project establishes a high-recall baseline fallback architecture, utilizing computer vision filters, parallel multi-engine OCR extraction, and fuzzy clinical entity matching. It serves as the foundational data-extraction layer for an ongoing fourth-year main project (custom CNN-BiLSTM for complex cursive handwriting).
+## Changes since [the baseline](https://github.com/Sreeharan-debug/prescription-ocr-baseline/tree/818d3f084b58a713ab2079a85c9dd103c8c5875d)
 
----
-
-## 🧠 System Architecture
-
-```mermaid
-flowchart TD
-    A["Raw Prescription Image"] --> B["OpenCV Preprocessing Pipeline\n(Grayscale, Contrast, Blur, Sharpen, Adaptive Threshold, Morph Close, 2x Upscale)"]
-    
-    B --> C["Parallel Ensemble Engine\n(ThreadPoolExecutor)"]
-    A --> C
-    
-    subgraph Ensemble ["Multi-Engine OCR Ensemble"]
-        C --> D["EasyOCR\n(Original + Preprocessed)"]
-        C --> E["PaddleOCR (PP-OCR)\n(Original + Preprocessed)"]
-        C --> F["Tesseract OCR\n(Preprocessed Fallback)"]
-    end
-    
-    D --> G["Token Aggregation & Voting\n(Union Merge + Difflib Near-Duplicate Suppression)"]
-    E --> G
-    F --> G
-    
-    G --> H["Clinical Entity Extraction"]
-    
-    subgraph Extraction ["Clinical Information Extraction"]
-        H --> I["Fuzzy Medicine Matcher\n(Generic & Brand Names via medicine_db.json)"]
-        H --> J["Dosage Parser\n(Regex: D-D-D format)"]
-        H --> K["Strength Parser\n(Regex: numeric mg values)"]
-    end
-    
-    I --> L["Structured Clinical JSON Output\n+ Bounding Box Annotations"]
-    J --> L
-    K --> L
-```
-
-### 1. Image Preprocessing (OpenCV)
-- **Contrast Boost:** Scaled contrast with `convertScaleAbs(alpha=1.6)` to separate faint handwriting from paper backgrounds.
-- **Noise Reduction & Sharpening:** Gaussian blur followed by convolution with a sharpening Laplacian kernel.
-- **Adaptive Gaussian Thresholding:** Dynamic binarization to compensate for uneven lighting or shadows.
-- **Morphological Closing:** `MORPH_CLOSE` with a $2 \times 2$ kernel to connect broken pen strokes.
-- **Bicubic Upscaling:** $2\times$ cubic interpolation to increase character pixel density for OCR engines.
-
-### 2. Multi-Engine OCR Ensemble
-- **EasyOCR (PyTorch):** Deep learning CRAFT text detector with CRNN recognizer. Evaluates both original and preprocessed images.
-- **PaddleOCR (PaddlePaddle):** Ultra-lightweight and accurate directional text detection & recognition (`PP-OCR` models). Evaluates both original and preprocessed images.
-- **Tesseract OCR (pytesseract):** Traditional LSTM-based OCR engine operating in uniform text block mode (`--psm 6`). Optional engine that gracefully handles missing binaries without interrupting the pipeline.
-
-### 3. Token Merging & Voting Logic
-- Executes all engines simultaneously using Python's `ThreadPoolExecutor`.
-- Merges token streams using a **union-merge with near-duplicate suppression**:
-  - Tokens are normalized (lowercased, non-alphanumeric stripped).
-  - Near-duplicate variations (e.g., `"Cetirizine"` vs. `"Cetirizne"`) are collapsed using sequence matching (`difflib` similarity cutoff $\ge 0.85$).
-  - Preserves token order to maximize recall for dosage and strength regex matching.
-
-### 4. Clinical Entity Structuring
-- **Medicine Detection:** Fuzzy string matching against generic names and common Indian brand names in `medicine_db.json`.
-- **Dosage Frequency:** Regex pattern matching standard prescription schedules (e.g., `1-0-1`, `1-1-1`, `0-0-1`).
-- **Strength Extraction:** Captures milligram quantities (e.g., `500mg`, `200mg`).
-- **Database Enrichment:** Maps detected drugs to indications (uses) and potential side effects.
-
----
-
-## 📁 Project Structure
-
-```
-medical_prescription_project/
-│
-├── app.py                  # CLI pipeline: preprocessing → Ensemble OCR → entity extraction → console output
-├── streamlit_app.py        # Web UI: file upload, live ensemble progress, expander view, JSON output
-├── easyocr_test.py         # Minimal smoke-test script
-│
-├── medicine_db.json        # Local medicine knowledge base (uses, side effects & brand names)
-│
-├── test.jpeg               # Sample prescription image (test input)
-├── test (1).jpeg           # Alternate sample prescription image
-├── test.png                # PNG sample prescription image
-└── processed_output.png    # Preprocessed artifact from the latest execution
-```
-
----
-
-## 🛠️ Technology Stack
-
-| Layer | Tools & Libraries |
-|---|---|
-| **Image Processing** | OpenCV (`cv2`), NumPy, Pillow |
-| **OCR Engines** | EasyOCR, PaddleOCR (PaddlePaddle), PyTesseract |
-| **Concurrency** | `concurrent.futures.ThreadPoolExecutor` |
-| **Entity Matching** | Regular Expressions (`re`), `difflib` |
-| **Web Interface** | Streamlit |
-| **Runtime** | Python 3.10 / 3.11 |
-
----
-
-## 🚀 Usage
-
-### 1. Interactive Web Application (Streamlit)
-
-Start the local web server:
-
-```bash
-cd medical_prescription_project
-streamlit run streamlit_app.py
-```
-
-Then navigate to **`http://localhost:8501`** in your browser.
-
-**Features:**
-- **File Upload:** Drag-and-drop `.jpg`, `.jpeg`, or `.png` prescription scans.
-- **Progress Indicator:** Live loading spinner while the parallel ensemble processes the image.
-- **Per-Engine Inspection:** Collapsible expander (`🔬 View per-engine raw outputs`) showing independent token contributions from EasyOCR, PaddleOCR, and Tesseract.
-- **Visual Highlighting:** Green bounding box drawn on the prescription around detected medicine names.
-- **Aggregated Text View:** Full consolidated text before entity extraction.
-- **Structured JSON Card:** Formatted clinical card with medicine name, dosage schedule, strength, indications, and side effects.
-
----
-
-### 2. CLI Mode (`app.py`)
-
-Run the ensemble directly in your terminal:
-
-```bash
-cd medical_prescription_project
-python app.py
-```
-
-**Sample Terminal Output:**
-```text
-Running ensemble OCR (EasyOCR + PaddleOCR + Tesseract)...
-
-Merged Extracted Text:
-Cefv f- Ooorf &he _ Cet Ooms 'Zhe Cetrigine 200mg 1-1-1
-
------- INTERPRETED PRESCRIPTION ------
-Medicine: Cetirizine
-Strength: 200mg
-Dosage:   1-1-1
-
-Uses:
-Allergy relief
-
-Side Effects:
-Drowsiness
-
-Processed image saved as: processed_output.png
-```
-
----
-
-## 💊 Medicine Database (`medicine_db.json`)
-
-The local knowledge base covers **15 common therapeutic medicines**, mapping generic drugs to indications, side effects, and brand aliases:
-
-| Generic Name | Common Indian Brand Aliases | Clinical Indication |
+| Area | Original implementation | Current implementation |
 |---|---|---|
-| **Paracetamol** | Dolo, Crocin, Calpol, Metacin, Pacimol | Pain relief and fever reduction |
-| **Cetirizine** | Cetzine, Okacet, Alerid | Allergy relief |
-| **Amoxicillin** | Amoxil, Mox, Novamox | Bacterial infections |
-| **Azithromycin** | Azithral, Zithromax, Azee | Bacterial infections |
-| **Pantoprazole** | Pantocid, Pan, Pantodac | Acidity, GERD |
-| **Metformin** | Glycomet, Cetapin | Type 2 diabetes |
-| **Atorvastatin** | Atorva, Lipitor | Cholesterol control |
-| *(+ 8 more)* | Combiflam, Augmentin, Voveran, etc. | — |
+| Recognition | EasyOCR and PaddleOCR each ran twice, Tesseract once | Original CPU retains five passes. Fast CPU and Fast GPU use the original image for each neural engine and a thresholded image for Tesseract |
+| Hardware | Default library device selection | Explicit CPU or CUDA selection, cached readers per device and CPU fallback on GPU initialization failure |
+| Handwriting | General OCR output merged into one string | Wide and channel-attention CRNNs read individual word crops with CTC beam search |
+| Segmentation | Boxes from multiple scales | Original-image coordinates, overlapping fragment suppression and whitespace splitting for name crops |
+| Interpretation | First fuzzy token or brand hit at 60% | Exact dictionary evidence or same-crop consensus in Compare engines, with scores, original readings and verification required |
+| Review | A single interpreted result | Separate OCR readings, candidate spellings, conflicts and raw strength and schedule strings |
 
----
+The original matcher linked the fragment ACo to Pacimol. Short fuzzy fragments no longer vote. A generic fuzzy vote requires at least six alphabetic characters, a similarity of 72% and a ten-point margin over the runner-up. A suggestion needs two votes with at least one at 80% or above, or an exact dictionary match. Conflicting candidates suppress the overall suggestion. These thresholds are experimental. The custom models share training data, so agreement can reproduce a shared error. CTC sequence scores and string similarity are different quantities.
 
-## ⚙️ Installation & Setup
+## Run from source
 
-### 1. Clone & Set Up Virtual Environment
+Tested on Windows x64 with Python 3.11. From the repository root in PowerShell, use a fresh environment. Choose one requirements file. The GPU configuration was tested on an RTX 3070 Ti with CUDA 12.6 wheels.
 
-```bash
-git clone <repo-url>
-cd medical_prescription_project/medical_prescription_project
-
-# Create a Python 3.10 or 3.11 virtual environment
-python -m venv venv
-# On Windows:
-.\venv\Scripts\activate
-# On Linux/macOS:
-source venv/bin/activate
+```powershell
+cd medical_prescription_project
+py -3.11 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-cpu.txt
+python -m pip install --force-reinstall --no-deps opencv-contrib-python==4.10.0.84
+python -m streamlit run streamlit_app.py
 ```
 
-### 2. Install Python Dependencies
+For NVIDIA replace requirements-cpu.txt with requirements-gpu.txt. In that isolated GPU environment, run the following before launching Streamlit to align the bundled Windows cuDNN libraries. The final OpenCV reinstall above resolves overlapping cv2 files.
 
-```bash
-pip install easyocr paddlepaddle paddleocr pytesseract streamlit opencv-python numpy
+```powershell
+Copy-Item .\.venv\Lib\site-packages\torch\lib\cudnn*.dll .\.venv\Lib\site-packages\nvidia\cudnn\bin\ -Force
 ```
 
-> [!NOTE]
-> - **Pretrained Model Downloads:** On the first execution, EasyOCR and PaddleOCR will automatically download their model weights (~100 MB each) into user cache directories.
-> - **Tesseract OCR (Optional):** If you wish to enable Tesseract alongside EasyOCR and PaddleOCR on Windows, install the [UB-Mannheim Tesseract OCR installer](https://github.com/UB-Mannheim/tesseract/wiki). The system automatically detects installations in `C:\Program Files\Tesseract-OCR` and gracefully skips Tesseract if the binary is not present.
+EasyOCR and PaddleOCR download model files on first use. Install Tesseract with English data on PATH or in its standard Windows directory to enable its column. Single word uses the supplied custom weights. Compare engines detects regions first. Existing ensemble skips custom inference. The CLI reads test.jpeg from the project directory with `python app.py` or `python app.py --fast`.
 
----
+## Measured results
 
-## 📈 Role in the Larger Pipeline
+On three sample images with models loaded, the CPU five-pass mean was 41.30 seconds, Fast CPU 10.62 seconds and Fast GPU 0.28 seconds. These exploratory timings used different framework builds and exclude startup. Processing fewer passes can lose text. They predate the latest integration and do not measure the full comparison UI.
 
-While the multi-engine ensemble significantly boosts recall on standard printed and semi-legible handwriting, complex cursive doctors' notes remain challenging.
+### Handwritten word recognition
 
-This repository serves as the **verified baseline and fallback layer**:
-- Clear, printed prescriptions are resolved directly by this Phase 1 ensemble.
-- Complex cursive prescriptions are routed to the **Phase 2 CNN-BiLSTM** handwritten text recognition model, using this system for validation and fallback.
+| Method | Exact matches on 715 BD crops | Character error rate |
+|---|---:|---:|
+| Initial supervised custom CRNN | 552 (77.20%) | 10.01% |
+| Teacher-weighted CRNN | 552 (77.20%) | 9.59% |
+| Longer supervised training | 570 (79.72%) | 8.90% |
+| Wide CRNN, greedy | 568 (79.44%) | 6.24% |
+| Wide CRNN, beam | 570 (79.72%) | 6.20% |
+| Wide CRNN, beam plus dictionary | 654 (91.47%) | 4.36% |
+| Attention CRNN, beam plus dictionary | 645 (90.21%) | 4.76% |
 
-```mermaid
-flowchart LR
-    A["Prescription Image"] --> B["Phase 1 — Multi-Engine Ensemble\n(EasyOCR + PaddleOCR + Tesseract)"]
-    B -->|"High-Confidence Match"| C["✅ Structured Prescription JSON"]
-    B -->|"Low Confidence / Cursive"| D["Phase 2 — Custom CNN-BiLSTM\n(Handwriting Recognition)"]
-    D --> C
-```
+**91.47% applies to familiar names on cropped words when all dictionary suggestions are accepted.** The app keeps suggestions separate. On 60 crops of 40 withheld names, attention beam search recognized 31 (51.67%). Accepting dictionary suggestions reduced this to 30. The models need further independent evaluation on new writers and complete pages.
 
----
+The existing Fast GPU ensemble produced 25 exact merged strings on those 715 crops and contained the reference among its guesses on 191. Its merged string often includes multiple alternatives. This comparison penalizes extra text and cannot establish a full-page accuracy gain. No external OCR product or clinical system was independently benchmarked.
 
-## 📄 License
+See [experiment methods and dataset sources](medical_prescription_project/custom_ocr/README.md), [benchmark results](medical_prescription_project/custom_ocr/benchmark.json) and [training code](medical_prescription_project/custom_ocr/wide_train.py). Only the two deployed checkpoints are included. Recreate the four earlier checkpoints before rerunning the complete benchmark. Training images and local Python environments are excluded.
 
-This project is developed for academic and educational purposes.
+## Scope
+
+Academic and educational use. Check every reading against the original prescription with a qualified professional. Use de-identified examples for demonstrations.

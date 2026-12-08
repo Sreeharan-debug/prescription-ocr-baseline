@@ -1,3 +1,5 @@
+import sys
+import time
 import easyocr
 import pytesseract
 from paddleocr import PaddleOCR
@@ -7,7 +9,7 @@ import difflib
 import numpy as np
 import os
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
 print("Files in this folder:", os.listdir())
 
@@ -49,6 +51,9 @@ paddle_reader = PaddleOCR(lang='en')
 # -----------------------------
 # LOAD IMAGE
 # -----------------------------
+fast = "--fast" in sys.argv
+if fast:
+    print("Fast scan may miss text. Verify names and doses against the original.")
 image = cv2.imread("test.jpeg")
 
 if image is None:
@@ -90,7 +95,8 @@ kernel = np.ones((2, 2), np.uint8)
 thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
 
 # resize for OCR clarity
-thresh = cv2.resize(thresh, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+if not fast:
+    thresh = cv2.resize(thresh, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
 
 cv2.imwrite("processed_output.png", thresh)
 
@@ -179,25 +185,24 @@ def merge_tokens(token_lists):
     return merged
 
 
-def extract_text_ensemble(preprocessed_img, original_img):
-    """
-    Run EasyOCR, PaddleOCR, and Tesseract simultaneously on the
-    preprocessed and original images to maximize recall.
-    Returns (merged_text_string, easy_boxes).
-    """
-    futures = {}
+def extract_text_ensemble(preprocessed_img, original_img, fast=False):
+    """Use the original for neural OCR and the thresholded image for Tesseract."""
     with ThreadPoolExecutor(max_workers=5) as executor:
-        futures['easy_orig']   = executor.submit(run_easyocr,    original_img)
-        futures['easy_proc']   = executor.submit(run_easyocr,    preprocessed_img)
-        futures['paddle_orig'] = executor.submit(run_paddleocr,  original_img)
-        futures['paddle_proc'] = executor.submit(run_paddleocr,  preprocessed_img)
-        futures['tesseract']   = executor.submit(run_tesseract,  preprocessed_img)
+        easy = executor.submit(run_easyocr, original_img)
+        paddle = executor.submit(run_paddleocr, original_img)
+        tesseract = executor.submit(run_tesseract, preprocessed_img)
+        if fast:
+            easy_tokens_proc, easy_boxes_proc = [], []
+            paddle_tokens_proc, paddle_boxes_proc = [], []
+        else:
+            easy_processed = executor.submit(run_easyocr, preprocessed_img)
+            paddle_processed = executor.submit(run_paddleocr, preprocessed_img)
+            easy_tokens_proc, easy_boxes_proc = easy_processed.result()
+            paddle_tokens_proc, paddle_boxes_proc = paddle_processed.result()
 
-    easy_tokens_orig,   easy_boxes_orig   = futures['easy_orig'].result()
-    easy_tokens_proc,   easy_boxes_proc   = futures['easy_proc'].result()
-    paddle_tokens_orig, paddle_boxes_orig = futures['paddle_orig'].result()
-    paddle_tokens_proc, paddle_boxes_proc = futures['paddle_proc'].result()
-    tesseract_tokens,   _                 = futures['tesseract'].result()
+        easy_tokens_orig, easy_boxes_orig = easy.result()
+        paddle_tokens_orig, paddle_boxes_orig = paddle.result()
+        tesseract_tokens, _ = tesseract.result()
 
     all_token_lists = [
         easy_tokens_orig,
@@ -221,7 +226,9 @@ def extract_text_ensemble(preprocessed_img, original_img):
 # -----------------------------
 print("\nRunning ensemble OCR (EasyOCR + PaddleOCR + Tesseract)...\n")
 
-detected_text, easy_boxes = extract_text_ensemble(thresh, image)
+started = time.perf_counter()
+detected_text, easy_boxes = extract_text_ensemble(thresh, image, fast=fast)
+print(f"OCR took {time.perf_counter() - started:.2f} seconds")
 
 print("Merged Extracted Text:\n")
 print(detected_text)
@@ -229,64 +236,8 @@ print(detected_text)
 # -----------------------------
 # MEDICINE DETECTION
 # -----------------------------
-def detect_medicine(text, medicine_db):
-    words = text.lower().split()
-    for word in words:
-        clean_word = re.sub(r'\d+', '', word)
-        clean_word = clean_word.strip().replace(",", "").replace(".", "")
+from custom_ocr.interpret import summarize
 
-        # 1. match generic names
-        match = difflib.get_close_matches(clean_word, medicine_db.keys(), n=1, cutoff=0.6)
-        if match:
-            return match[0]
-
-        # 2. match brand names
-        for med, info in medicine_db.items():
-            brands = info.get("brands", [])
-            brand_match = difflib.get_close_matches(clean_word, brands, n=1, cutoff=0.6)
-            if brand_match:
-                return med
-
-    return None
-
-detected_medicine = detect_medicine(detected_text, medicine_db)
-
-# -----------------------------
-# DOSAGE EXTRACTION
-# -----------------------------
-dosage_pattern = r'\b\d\s*-\s*\d\s*-\s*\d\b'
-dosage_match = re.search(dosage_pattern, detected_text)
-
-dosage = dosage_match.group() if dosage_match else "Not detected"
-
-# -----------------------------
-# STRENGTH EXTRACTION
-# -----------------------------
-strength_pattern = r'\d{2,4}\s?mg'
-strength_matches = re.findall(strength_pattern, detected_text.lower())
-
-strength = max(strength_matches, key=len) if strength_matches else "Not detected"
-
-# -----------------------------
-# FINAL OUTPUT
-# -----------------------------
-print("\n------ INTERPRETED PRESCRIPTION ------")
-
-if detected_medicine:
-
-    info = medicine_db[detected_medicine]
-
-    print("Medicine:", detected_medicine.capitalize())
-    print("Strength:", strength)
-    print("Dosage:  ", dosage)
-
-    print("\nUses:")
-    print(info["uses"])
-
-    print("\nSide Effects:")
-    print(info["side_effects"])
-
-else:
-    print("No medicine detected")
-
-print("\nProcessed image saved as: processed_output.png")
+summary = summarize({"Merged OCR": [detected_text]}, medicine_db)
+print(json.dumps(summary, indent=2))
+print("Processed image saved as: processed_output.png")

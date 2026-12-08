@@ -1,0 +1,71 @@
+{
+  "testing": {
+    "correct": 568,
+    "total": 715,
+    "accuracy": 0.7944055944055944,
+    "cer": 0.062430816913880895
+  },
+  "secondary": {
+    "correct": 134,
+    "total": 254,
+    "accuracy": 0.5275590551181102,
+    "cer": 0.09357964869775894
+  },
+  "unseen": {
+    "correct": 29,
+    "total": 60,
+    "accuracy": 0.48333333333333334,
+    "cer": 0.11866666666666667
+  },
+  "reserved": [
+    "aceterphin hydrochloride",
+    "alpha prodine",
+    "alprazolam",
+    "alyl isopropyle acetyl uuria",
+    "bancomycin",
+    "barbital",
+    "benzithidine",
+    "benzoistrol",
+    "bitaprodine",
+    "cantharidine",
+    "captodine",
+    "chloromethene hydrochloride",
+    "clobazam",
+    "clonitazine",
+    "cloral butane",
+    "cocaine",
+    "codoxim",
+    "diethyl thyambutine",
+    "diethyl triptamin",
+    "erythrityle tetranitrate",
+    "erythromycin",
+    "faramycitine",
+    "guanidine",
+    "gyalavine",
+    "hydrocartisone",
+    "levodopa",
+    "lycergic acid diethylamide",
+    "meprobamate",
+    "methadone",
+    "methamphetamin",
+    "methosoximide",
+    "midazolam",
+    "mustin hydrochloride",
+    "nicotine",
+    "nistatin",
+    "nitrous oxide",
+    "nullophine",
+    "olindomycin",
+    "oxazepam",
+    "paramomycin"
+  ],
+  "counts": {
+    "training": 2947,
+    "validation": 744,
+    "testing": 715,
+    "extra": 1371,
+    "secondary": 254,
+    "unseen": 60,
+    "iam": 45798
+  }
+}

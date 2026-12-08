@@ -1,0 +1,4 @@
+-r requirements-common.txt
+torch==2.9.1
+torchvision==0.24.1
+paddlepaddle==3.3.1

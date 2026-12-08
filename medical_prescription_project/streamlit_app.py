@@ -1,5 +1,10 @@
 import streamlit as st
+from custom_ocr import review
+import time
+from threading import Lock
 import easyocr
+import torch
+import paddle
 import pytesseract
 from paddleocr import PaddleOCR
 import cv2
@@ -41,40 +46,22 @@ medicine_list = list(medicine_db.keys())
 # INITIALISE OCR ENGINES (cached so Streamlit doesn't reload on every run)
 # -----------------------------
 @st.cache_resource
-def load_ocr_engines():
+def load_ocr_engines(use_gpu):
     os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
-    easy_reader   = easyocr.Reader(['en'], verbose=False)
-    paddle_reader = PaddleOCR(lang='en')
-    return easy_reader, paddle_reader
+    easy_reader = easyocr.Reader(['en'], gpu=use_gpu, verbose=False)
+    # Paddle 3.3.1's Windows oneDNN backend fails on the OCR model's array attributes.
+    paddle_reader = PaddleOCR(lang='en', device="gpu:0" if use_gpu else "cpu",
+                              enable_mkldnn=False)
+    return easy_reader, paddle_reader, Lock()
 
-easy_reader, paddle_reader = load_ocr_engines()
+
 
 # -----------------------------
 # MEDICINE DETECTION FUNCTION
 # -----------------------------
-def detect_medicine(text, medicine_db):
-    words = text.lower().split()
-    for word in words:
-        clean_word = re.sub(r'\d+', '', word)
-        clean_word = clean_word.strip().replace(",", "").replace(".", "")
+from custom_ocr.interpret import consensus, exact_matches, summarize
 
-        # 1. match generic names
-        match = difflib.get_close_matches(clean_word, medicine_db.keys(), n=1, cutoff=0.6)
-        if match:
-            return match[0]
 
-        # 2. match brand names
-        for med, info in medicine_db.items():
-            brands = info.get("brands", [])
-            brand_match = difflib.get_close_matches(clean_word, brands, n=1, cutoff=0.6)
-            if brand_match:
-                return med
-
-    return None
-
-# --------------------------------------------------
-# ENSEMBLE OCR HELPERS
-# --------------------------------------------------
 def run_easyocr(img):
     """Return (tokens, boxes) from EasyOCR."""
     try:
@@ -94,7 +81,9 @@ def run_paddleocr(img):
             return [], []
         if len(img.shape) == 2:
             img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
-        results = paddle_reader.predict(img)
+        # The cached predictor is shared by both passes and Streamlit sessions.
+        with paddle_lock:
+            results = paddle_reader.predict(img)
         tokens, boxes = [], []
         for r in results:
             if isinstance(r, dict):
@@ -113,7 +102,14 @@ def run_paddleocr(img):
                         boxes.append((bbox, text))
         return tokens, boxes
     except Exception as e:
-        st.warning(f"PaddleOCR warning: {e}")
+        raise RuntimeError(f"PaddleOCR failed: {e}") from e
+
+
+def paddle_result(future, label):
+    try:
+        return future.result()
+    except RuntimeError as error:
+        paddle_errors.append(f"{label}: {error}")
         return [], []
 
 
@@ -149,24 +145,24 @@ def merge_tokens(token_lists):
     return merged
 
 
-def extract_text_ensemble(preprocessed_img, original_img):
-    """
-    Run EasyOCR, PaddleOCR, and Tesseract simultaneously on the
-    preprocessed and original images to maximize recall.
-    Returns (merged_text_string, all_boxes, per_engine_tokens).
-    """
+def extract_text_ensemble(preprocessed_img, original_img, fast=False):
+    """Use the original for neural OCR and the thresholded image for Tesseract."""
     with ThreadPoolExecutor(max_workers=5) as executor:
-        f_easy_orig    = executor.submit(run_easyocr,   original_img)
-        f_easy_proc    = executor.submit(run_easyocr,   preprocessed_img)
-        f_paddle_orig  = executor.submit(run_paddleocr, original_img)
-        f_paddle_proc  = executor.submit(run_paddleocr, preprocessed_img)
-        f_tesseract    = executor.submit(run_tesseract, preprocessed_img)
+        easy = executor.submit(run_easyocr, original_img)
+        paddle = executor.submit(run_paddleocr, original_img)
+        tesseract = executor.submit(run_tesseract, preprocessed_img)
+        if fast:
+            easy_tokens_proc, easy_boxes_proc = [], []
+            paddle_tokens_proc, paddle_boxes_proc = [], []
+        else:
+            easy_processed = executor.submit(run_easyocr, preprocessed_img)
+            paddle_processed = executor.submit(run_paddleocr, preprocessed_img)
+            easy_tokens_proc, easy_boxes_proc = easy_processed.result()
+            paddle_tokens_proc, paddle_boxes_proc = paddle_result(paddle_processed, "Enlarged image")
 
-        easy_tokens_orig,   easy_boxes_orig   = f_easy_orig.result()
-        easy_tokens_proc,   easy_boxes_proc   = f_easy_proc.result()
-        paddle_tokens_orig, paddle_boxes_orig = f_paddle_orig.result()
-        paddle_tokens_proc, paddle_boxes_proc = f_paddle_proc.result()
-        tesseract_tokens,   _                 = f_tesseract.result()
+        easy_tokens_orig, easy_boxes_orig = easy.result()
+        paddle_tokens_orig, paddle_boxes_orig = paddle_result(paddle, "Original image")
+        tesseract_tokens, _ = tesseract.result()
 
     merged_tokens = merge_tokens([
         easy_tokens_orig,
@@ -177,7 +173,7 @@ def extract_text_ensemble(preprocessed_img, original_img):
     ])
 
     merged_text = " ".join(merged_tokens)
-    all_boxes   = easy_boxes_orig + easy_boxes_proc + paddle_boxes_orig + paddle_boxes_proc
+    all_boxes = easy_boxes_orig + paddle_boxes_orig
 
     per_engine = {
         "EasyOCR": easy_tokens_orig + easy_tokens_proc,
@@ -188,11 +184,92 @@ def extract_text_ensemble(preprocessed_img, original_img):
     return merged_text, all_boxes, per_engine
 
 
+@st.cache_resource
+def custom_readers(device):
+    return review.readers(device)
+
+
+def custom_review(crops, gpu, engines=None):
+    st.subheader("Custom handwriting recognition")
+    if not crops:
+        st.info("No text regions found. Upload a close crop using Single word.")
+        return
+    device = "cuda" if gpu else "cpu"
+    started = time.perf_counter()
+    try:
+        with st.spinner("Reading handwriting with both custom models…"):
+            rows = review.recognize(crops, custom_readers(device), device)
+    except (OSError, RuntimeError, ValueError) as error:
+        if not gpu:
+            st.error(f"Custom recognition failed. {error}")
+            return
+        st.warning("Custom GPU recognition failed. Retrying on CPU.")
+        return custom_review(crops, False, engines)
+    elapsed = time.perf_counter() - started
+    device_name = torch.cuda.get_device_name(0) if gpu else "CPU"
+    st.caption(f"{device_name} · {len(rows)} {'region' if len(rows)==1 else 'regions'} · {elapsed:.2f} s")
+    st.caption("Agreement compares the two custom spellings. Partial means at least 80% similarity. CTC scores measure model output probability, not clinical accuracy.")
+    candidates = {}
+    for region, ((crop, reference), row) in enumerate(zip(crops, rows), 1):
+        wide, attention = row["Wide CRNN"], row["Attention CRNN"]
+        status, score = review.agreement(wide, attention)
+        readings = {"Wide CRNN": wide, "Attention CRNN": attention}
+        if reference:
+            for engine, tokens in (engines or {}).items():
+                if any(reference in text.split() for text in tokens or []):
+                    readings[engine] = reference
+        # A single source token can appear in multiple engines. Count it only once.
+        vote = consensus(dict(list(readings.items())[:3]), medicine_db)
+        exact = exact_matches(reference, medicine_db)
+        match = next(iter(exact)) if len(exact) == 1 else None
+        if vote:
+            match, evidence = vote
+            candidates.setdefault(match, []).append({"region":region, "support":evidence})
+        with st.container(border=True):
+            left, right = st.columns([1, 2])
+            left.image(crop, channels="BGR", width="stretch")
+            right.markdown("**Suggested medicine**")
+            right.subheader(match.capitalize() if match else "No clear dictionary match")
+            if vote:
+                right.caption("Supported by " + ", ".join(evidence))
+            similarity = f" · {score:.1%} spelling similarity" if score is not None else ""
+            right.write(f"{status}{similarity}")
+            right.markdown("**Verification required** · Check the original handwriting.")
+            evidence = []
+            for index, (engine, word) in enumerate(readings.items()):
+                entry = {"Engine":engine, "Reading":word}
+                if match:
+                    entry["Similarity to " + match.capitalize()] = (
+                        f"{review.similarity(word, match):.1%}" if word != "—" else "—")
+                entry["CTC score"] = f"{row['scores'][index]:.1%}" if index < 2 and word != "—" else "—"
+                evidence.append(entry)
+            st.dataframe(evidence, hide_index=True, width="stretch")
+            if row["Spelling suggestion"] != "—":
+                st.caption("Alternative spelling from training vocabulary · " + row["Spelling suggestion"])
+    return candidates
+
+
 # --------------------------------------------------
 # STREAMLIT UI
 # --------------------------------------------------
 st.title("💊 AI Prescription Reader")
 st.write("Upload a prescription image to extract medicine information.")
+
+gpu_available = (torch.cuda.is_available() and paddle.is_compiled_with_cuda()
+                 and paddle.device.cuda.device_count() > 0)
+mode = st.radio("Scan mode", ["Original CPU", "Fast CPU", "Fast GPU"],
+                index=2 if gpu_available else 1, horizontal=True)
+fast = mode != "Original CPU"
+use_gpu = mode == "Fast GPU" and gpu_available
+if mode == "Fast GPU" and not gpu_available:
+    st.warning("GPU acceleration is unavailable. Using Fast CPU for this scan.")
+workflow = st.radio("Recognition", ["Compare engines", "Single word", "Existing ensemble"],
+                    horizontal=True, help="Single word runs only the two custom models on a tightly cropped name.")
+if workflow == "Single word":
+    st.caption("Upload one tightly cropped handwritten medicine name. Both CPU modes use the same custom recognizers.")
+else:
+    st.caption("Three ensemble passes." if fast else "Five ensemble passes including enlarged text.")
+st.info("OCR can misread medication names and doses. Verify each result against the prescription.")
 
 uploaded_file = st.file_uploader(
     "Upload Prescription Image",
@@ -202,10 +279,16 @@ uploaded_file = st.file_uploader(
 if uploaded_file is not None:
 
     # Decode uploaded file → OpenCV image
-    file_bytes = np.asarray(bytearray(uploaded_file.read()), dtype=np.uint8)
-    image      = cv2.imdecode(file_bytes, 1)
+    file_bytes = np.frombuffer(uploaded_file.getvalue(), dtype=np.uint8)
+    image = cv2.imdecode(file_bytes, 1) if file_bytes.size else None
+    if image is None:
+        st.error("Unable to read this image. Try a PNG or JPEG.")
+        st.stop()
 
-    st.image(image, caption="Uploaded Prescription", use_container_width=True)
+    st.image(image, caption="Uploaded Prescription", channels="BGR", width="stretch")
+    if workflow == "Single word":
+        custom_review([(image, "")], use_gpu)
+        st.stop()
 
     # -----------------------------
     # PREPROCESSING
@@ -230,28 +313,50 @@ if uploaded_file is not None:
 
     morph_kernel = np.ones((2, 2), np.uint8)
     thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, morph_kernel)
-    thresh = cv2.resize(thresh, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    if not fast:
+        thresh = cv2.resize(thresh, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
 
     # -----------------------------
     # ENSEMBLE OCR — with spinner
     # -----------------------------
+    with st.spinner("Loading OCR models…"):
+        try:
+            easy_reader, paddle_reader, paddle_lock = load_ocr_engines(use_gpu)
+        except Exception as error:
+            if not use_gpu:
+                raise
+            st.warning(f"GPU initialization failed. Using Fast CPU. {error}")
+            use_gpu = False
+            easy_reader, paddle_reader, paddle_lock = load_ocr_engines(False)
+    paddle_errors = []
+    started = time.perf_counter()
     with st.spinner("🔍 Running ensemble OCR (EasyOCR + PaddleOCR + Tesseract)…"):
-        detected_text, easy_boxes, engine_outputs = extract_text_ensemble(thresh, image)
+        detected_text, easy_boxes, engine_outputs = extract_text_ensemble(thresh, image, fast=fast)
+    active_mode = "Fast GPU" if use_gpu else ("Fast CPU" if fast else "Original CPU")
+    st.caption(f"{active_mode} · OCR took {time.perf_counter() - started:.2f} seconds")
 
-    st.success("✅ Ensemble OCR complete.")
+    if paddle_errors:
+        for error in paddle_errors:
+            st.warning(error)
+    else:
+        st.success("✅ Ensemble OCR complete.")
 
     # -----------------------------
     # ENGINE CONTRIBUTION EXPANDER
     # (shows what each engine contributed for transparency)
     # -----------------------------
-    with st.expander("🔬 View per-engine raw outputs"):
+    candidates = {}
+    if workflow == "Compare engines":
+        candidates = custom_review(list(review.regions(image, easy_boxes)), use_gpu, engine_outputs)
+    with st.expander("🔬 View per-engine raw outputs", expanded=workflow == "Compare engines"):
         col1, col2, col3 = st.columns(3)
         with col1:
             st.caption("EasyOCR")
             st.code(" ".join(engine_outputs.get("EasyOCR", [])) or "(nothing detected)", language=None)
         with col2:
             st.caption("PaddleOCR")
-            st.code(" ".join(engine_outputs.get("PaddleOCR", [])) or "(nothing detected)", language=None)
+            empty_message = "Prediction failed" if paddle_errors else "(nothing detected)"
+            st.code(" ".join(engine_outputs["PaddleOCR"]) or empty_message, language=None)
         with col3:
             st.caption("Tesseract")
             if not TESSERACT_AVAILABLE:
@@ -260,30 +365,16 @@ if uploaded_file is not None:
                 st.code(" ".join(engine_outputs.get("Tesseract") or []) or "(nothing detected)", language=None)
 
     # -----------------------------
-    # BOUNDING BOXES (EasyOCR only — has spatial data)
-    # -----------------------------
-    highlight_boxes = []
-    for (bbox, text) in easy_boxes:
-        word       = text.lower()
-        clean_word = re.sub(r'\d+', '', word).strip().replace(",", "").replace(".", "")
-
-        found = bool(difflib.get_close_matches(clean_word, medicine_db.keys(), n=1, cutoff=0.6))
-        if not found:
-            for med, info in medicine_db.items():
-                if difflib.get_close_matches(clean_word, info.get("brands", []), n=1, cutoff=0.6):
-                    found = True
-                    break
-
-        if found:
-            highlight_boxes.append(bbox)
+    highlight_boxes = [bbox for bbox, text in easy_boxes if exact_matches(text, medicine_db)]
 
     image_annotated = image.copy()
     for bbox in highlight_boxes:
-        tl = tuple(map(int, bbox[0]))
-        br = tuple(map(int, bbox[2]))
+        points = np.asarray(bbox).reshape(-1, 2).astype(int)
+        tl = tuple(points.min(axis=0))
+        br = tuple(points.max(axis=0))
         cv2.rectangle(image_annotated, tl, br, (0, 255, 0), 3)
 
-    st.image(image_annotated, caption="Detected Medicine Highlighted", use_container_width=True)
+    st.image(image_annotated, caption="OCR regions with possible dictionary matches", channels="BGR", width="stretch")
 
     # -----------------------------
     # AGGREGATED TEXT
@@ -292,43 +383,13 @@ if uploaded_file is not None:
     st.code(detected_text, language=None)
 
     # -----------------------------
-    # MEDICINE DETECTION
-    # -----------------------------
-    detected_medicine = detect_medicine(detected_text, medicine_db)
-
-    # -----------------------------
-    # DOSAGE EXTRACTION
-    # -----------------------------
-    dosage_pattern = r'\b\d\s*-\s*\d\s*-\s*\d\b'
-    dosage_match   = re.search(dosage_pattern, detected_text)
-    dosage         = dosage_match.group() if dosage_match else "Not detected"
-
-    # -----------------------------
-    # STRENGTH EXTRACTION
-    # -----------------------------
-    strength_pattern  = r'\d{2,4}\s?mg'
-    strength_matches  = re.findall(strength_pattern, detected_text.lower())
-    strength          = max(strength_matches, key=len) if strength_matches else "Not detected"
-
-    # -----------------------------
-    # STRUCTURED JSON OUTPUT
-    # -----------------------------
-    st.subheader("📋 Interpreted Prescription")
-
-    if detected_medicine:
-        info = medicine_db[detected_medicine]
-
-        st.success(f"Medicine: {detected_medicine.capitalize()}")
-
-        result_json = {
-            "medicine":     detected_medicine.capitalize(),
-            "strength":     strength,
-            "dosage":       dosage,
-            "uses":         info["uses"],
-            "side_effects": info["side_effects"],
-        }
-
-        st.json(result_json)
-
+    st.subheader("Interpreted Prescription")
+    summary = summarize(engine_outputs, medicine_db, candidates)
+    if summary["suggested_medicine"]:
+        st.warning(f"Suggested medicine: {summary['suggested_medicine']}. Verification required.")
+    elif summary["exact_dictionary_matches"] or summary["same_crop_consensus"]:
+        st.warning("Multiple dictionary matches. Check each name against the original.")
     else:
-        st.error("No medicine detected in the aggregated text.")
+        st.warning("Medicine unclear. Insufficient evidence for a dictionary suggestion.")
+    st.caption("Strength and schedule are raw OCR readings. Verify the numbers and units against the original before use.")
+    st.json(summary)

@@ -1,0 +1,8 @@
+{
+  "total": 282,
+  "names": 166,
+  "crops_with_names_seen_in_secondary_training": 282,
+  "supervised": 0,
+  "control": 0,
+  "expanded": 75
+}

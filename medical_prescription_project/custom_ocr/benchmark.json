@@ -1,0 +1,195 @@
+{
+  "legacy": {
+    "correct": 25,
+    "total": 715,
+    "accuracy": 0.03496503496503497,
+    "cer": 1.9353553243303077,
+    "median_ms": 183.42514999949344,
+    "warnings": 0,
+    "contains_exact_word": 191
+  },
+  "supervised": {
+    "correct": 552,
+    "total": 715,
+    "accuracy": 0.772027972027972,
+    "cer": 0.10006641576267435
+  },
+  "assisted": {
+    "correct": 552,
+    "total": 715,
+    "accuracy": 0.772027972027972,
+    "cer": 0.09586008412663272
+  },
+  "control": {
+    "correct": 570,
+    "total": 715,
+    "accuracy": 0.7972027972027972,
+    "cer": 0.08899712198361745
+  },
+  "expanded": {
+    "correct": 546,
+    "total": 715,
+    "accuracy": 0.7636363636363637,
+    "cer": 0.10427274739871596
+  },
+  "wide": {
+    "testing": {
+      "greedy": {
+        "correct": 568,
+        "total": 715,
+        "accuracy": 0.7944055944055944,
+        "cer": 0.062430816913880895
+      },
+      "beam": {
+        "correct": 570,
+        "total": 715,
+        "accuracy": 0.7972027972027972,
+        "cer": 0.06198804516271862
+      },
+      "dictionary": {
+        "correct": 654,
+        "total": 715,
+        "accuracy": 0.9146853146853147,
+        "cer": 0.04361301748948417
+      },
+      "fixed": 84,
+      "harmed": 0,
+      "median_ms": [
+        4.066450000209443,
+        4.987349999282742
+      ]
+    },
+    "secondary": {
+      "greedy": {
+        "correct": 134,
+        "total": 254,
+        "accuracy": 0.5275590551181102,
+        "cer": 0.09357964869775894
+      },
+      "beam": {
+        "correct": 137,
+        "total": 254,
+        "accuracy": 0.5393700787401575,
+        "cer": 0.09236826165960024
+      },
+      "dictionary": {
+        "correct": 198,
+        "total": 254,
+        "accuracy": 0.7795275590551181,
+        "cer": 0.07389460932768019
+      },
+      "fixed": 61,
+      "harmed": 0,
+      "median_ms": [
+        4.050799998367438,
+        5.284800001390977
+      ]
+    },
+    "unseen": {
+      "greedy": {
+        "correct": 29,
+        "total": 60,
+        "accuracy": 0.48333333333333334,
+        "cer": 0.11866666666666667
+      },
+      "beam": {
+        "correct": 29,
+        "total": 60,
+        "accuracy": 0.48333333333333334,
+        "cer": 0.12
+      },
+      "dictionary": {
+        "correct": 28,
+        "total": 60,
+        "accuracy": 0.4666666666666667,
+        "cer": 0.12133333333333333
+      },
+      "fixed": 0,
+      "harmed": 1,
+      "median_ms": [
+        4.339099999924656,
+        5.705600000510458
+      ]
+    }
+  },
+  "attention": {
+    "testing": {
+      "greedy": {
+        "correct": 562,
+        "total": 715,
+        "accuracy": 0.786013986013986,
+        "cer": 0.06641576267434138
+      },
+      "beam": {
+        "correct": 566,
+        "total": 715,
+        "accuracy": 0.7916083916083916,
+        "cer": 0.06486606154527341
+      },
+      "dictionary": {
+        "correct": 645,
+        "total": 715,
+        "accuracy": 0.9020979020979021,
+        "cer": 0.047597963249944655
+      },
+      "fixed": 79,
+      "harmed": 0,
+      "median_ms": [
+        4.668300000048475,
+        5.559299999731593
+      ]
+    },
+    "secondary": {
+      "greedy": {
+        "correct": 140,
+        "total": 254,
+        "accuracy": 0.5511811023622047,
+        "cer": 0.09418534221683827
+      },
+      "beam": {
+        "correct": 143,
+        "total": 254,
+        "accuracy": 0.562992125984252,
+        "cer": 0.09267110841913992
+      },
+      "dictionary": {
+        "correct": 188,
+        "total": 254,
+        "accuracy": 0.7401574803149606,
+        "cer": 0.07904300423985464
+      },
+      "fixed": 45,
+      "harmed": 0,
+      "median_ms": [
+        4.8190999987127725,
+        6.0553999992407626
+      ]
+    },
+    "unseen": {
+      "greedy": {
+        "correct": 29,
+        "total": 60,
+        "accuracy": 0.48333333333333334,
+        "cer": 0.12533333333333332
+      },
+      "beam": {
+        "correct": 31,
+        "total": 60,
+        "accuracy": 0.5166666666666667,
+        "cer": 0.12
+      },
+      "dictionary": {
+        "correct": 30,
+        "total": 60,
+        "accuracy": 0.5,
+        "cer": 0.12133333333333333
+      },
+      "fixed": 0,
+      "harmed": 1,
+      "median_ms": [
+        4.965199999787728,
+        6.222699999852921
+      ]
+    }
+  }
+}
